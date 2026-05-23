@@ -1,10 +1,11 @@
 /**
- * Adds a custom menu item to the Google Doc interface upon opening.
+ * Adds custom menu items to the Google Doc interface upon opening.
  */
 function onOpen() {
   DocumentApp.getUi()
       .createMenu('Exercise Tools')
-      .addItem('Convert Selection to Table', 'reformatExerciseAsTable')
+      .addItem('Convert Fill-in-the-Blank to Table', 'reformatExerciseAsTable')
+      .addItem('Convert Matching Exercise to Table', 'reformatMatchingAsTable')
       .addToUi();
 }
 
@@ -189,4 +190,148 @@ function reformatExerciseAsTable() {
   }
   
   ui.alert('Exercise successfully converted to a table with ' + (numColumns / 2) + ' column(s) of exercises.');
+}
+
+/**
+ * Finds the selected matching exercise text, parses it, and replaces it with a 3-column table.
+ * Left column: numbered item. Middle: empty spacer. Right: lettered item.
+ * Supports the Esperanto alphabet and handles blank lines between rows.
+ */
+function reformatMatchingAsTable() {
+  const doc = DocumentApp.getActiveDocument();
+  const selection = doc.getSelection();
+  const ui = DocumentApp.getUi();
+
+  if (!selection) {
+    ui.alert('Please select the matching exercise text you wish to convert to a table.');
+    return;
+  }
+
+  const elements = selection.getRangeElements();
+  // Regex to capture the numbered left item and the lettered right item (including Esperanto letters)
+  const matchRegex = /^(\s*\d+\.\s*.*?)(?:\s{2,}|\t)+([A-Za-zĈĜĤĴŜŬĉĝĥĵŝŭ]\.\s*.*?)\s*$/;
+  
+  let allRows = [];
+  
+  // 1. Parse selection elements directly to preserve rich text formatting
+  for (let i = 0; i < elements.length; i++) {
+    const rangeElement = elements[i];
+    const element = rangeElement.getElement();
+    
+    // We only process elements that contain text
+    if (element.editAsText) {
+      const textObj = element.asText();
+      const elementText = textObj.getText();
+      
+      let startOffset = 0;
+      let endOffset = elementText.length - 1;
+      
+      if (rangeElement.isPartial()) {
+        startOffset = rangeElement.getStartOffset();
+        endOffset = rangeElement.getEndOffset();
+      }
+      
+      const subText = elementText.substring(startOffset, endOffset + 1);
+      const match = subText.match(matchRegex);
+      
+      if (match) {
+        // Retrieve the parent Paragraph object to clone it
+        let paragraphObj = element;
+        if (element.getType() === DocumentApp.ElementType.TEXT) {
+          paragraphObj = element.getParent().asParagraph();
+        } else {
+          paragraphObj = element.asParagraph();
+        }
+        
+        const match1 = match[1];
+        const match2 = match[2];
+        
+        // Trim leading and trailing whitespaces of left item range
+        const leftLeading = match1.length - match1.trimStart().length;
+        const leftTrailing = match1.length - match1.trimEnd().length;
+        const leftStart = startOffset + subText.indexOf(match1) + leftLeading;
+        const leftEnd = startOffset + subText.indexOf(match1) + match1.length - leftTrailing;
+        
+        // Trim leading and trailing whitespaces of right item range
+        const rightLeading = match2.length - match2.trimStart().length;
+        const rightTrailing = match2.length - match2.trimEnd().length;
+        const rightStart = startOffset + subText.indexOf(match2, subText.indexOf(match1) + match1.length) + rightLeading;
+        const rightEnd = rightStart + match2.length - rightLeading - rightTrailing;
+        
+        // Clone and trim the Left (numbered) part
+        const leftClone = cloneAndTrimParagraph(paragraphObj, leftStart, leftEnd);
+        
+        // Clone and trim the Right (lettered) part
+        const rightClone = cloneAndTrimParagraph(paragraphObj, rightStart, rightEnd);
+        
+        allRows.push([leftClone, rightClone]);
+      }
+    }
+  }
+  
+  if (allRows.length === 0) {
+    ui.alert('Could not find any matching items matching the numbered and lettered format.');
+    return;
+  }
+
+  // 2. Prepare for insertion
+  const firstElement = elements[0].getElement();
+  const parent = firstElement.getParent();
+  const index = parent.getChildIndex(firstElement);
+  
+  // 3. Delete the original selected content (in reverse order for safety)
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i].getElement();
+    if (element.getParent()) {
+      element.removeFromParent();
+    }
+  }
+  
+  // 4. Create and insert the new table
+  const table = parent.insertTable(index, []);
+  table.setBorderWidth(0); // Option B layout is completely borderless/transparent
+  
+  // 5. Fill the table and enforce left-alignment with zero spacing
+  for (let i = 0; i < allRows.length; i++) {
+    const rowData = allRows[i]; // rowData has exactly [leftParagraphClone, rightParagraphClone]
+    const tableRow = table.appendTableRow();
+    
+    // Column 1: Numbered item
+    const cell1 = tableRow.appendTableCell();
+    const pClone1 = rowData[0];
+    cell1.appendParagraph(pClone1);
+    pClone1.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+    pClone1.setSpacingAfter(0);
+    pClone1.setSpacingBefore(0);
+    pClone1.setLineSpacing(1.0);
+    if (cell1.getNumChildren() > 1) {
+      cell1.getChild(0).removeFromParent();
+    }
+    
+    // Column 2: Empty Spacer
+    const cell2 = tableRow.appendTableCell();
+    cell2.getChild(0).asParagraph().clear();
+    
+    // Column 3: Lettered item
+    const cell3 = tableRow.appendTableCell();
+    const pClone2 = rowData[1];
+    cell3.appendParagraph(pClone2);
+    pClone2.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+    pClone2.setSpacingAfter(0);
+    pClone2.setSpacingBefore(0);
+    pClone2.setLineSpacing(1.0);
+    if (cell3.getNumChildren() > 1) {
+      cell3.getChild(0).removeFromParent();
+    }
+  }
+  
+  // 6. Proportional widths for Option B: Column 1 = 45%, Column 2 = 10%, Column 3 = 45%
+  const docBody = table.getParent().asBody();
+  const docWidth = docBody.getPageWidth() - docBody.getMarginLeft() - docBody.getMarginRight();
+  
+  table.setColumnWidth(0, docWidth * 0.45);
+  table.setColumnWidth(1, docWidth * 0.10);
+  table.setColumnWidth(2, docWidth * 0.45);
+  
+  ui.alert('Matching exercise successfully converted to a 3-column table.');
 }
