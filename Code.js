@@ -6,6 +6,7 @@ function onOpen() {
       .createMenu('Exercise Tools')
       .addItem('Convert Fill-in-the-Blank to Table', 'reformatExerciseAsTable')
       .addItem('Convert Matching Exercise to Table', 'reformatMatchingAsTable')
+      .addItem('Convert Word Search to Grid', 'reformatWordSearchAsGrid')
       .addToUi();
 }
 
@@ -334,4 +335,146 @@ function reformatMatchingAsTable() {
   table.setColumnWidth(2, docWidth * 0.45);
   
   ui.alert('Matching exercise successfully converted to a 3-column table.');
+}
+
+/**
+ * Finds the selected word search letters, parses them, and replaces them with a perfectly square,
+ * borderless grid. Preserves original formatting of each individual letter using style mapping.
+ */
+function reformatWordSearchAsGrid() {
+  const doc = DocumentApp.getActiveDocument();
+  const selection = doc.getSelection();
+  const ui = DocumentApp.getUi();
+
+  if (!selection) {
+    ui.alert('Please select the word search letters you wish to convert to a grid.');
+    return;
+  }
+
+  const elements = selection.getRangeElements();
+  let allRows = [];
+  let maxColumns = 0;
+  
+  // 1. Parse selection elements directly and map character-level formatting attributes
+  for (let i = 0; i < elements.length; i++) {
+    const rangeElement = elements[i];
+    const element = rangeElement.getElement();
+    
+    // We only process elements that contain text
+    if (element.editAsText) {
+      const textObj = element.asText();
+      const elementText = textObj.getText();
+      
+      let startOffset = 0;
+      let endOffset = elementText.length - 1;
+      
+      if (rangeElement.isPartial()) {
+        startOffset = rangeElement.getStartOffset();
+        endOffset = rangeElement.getEndOffset();
+      }
+      
+      const subText = elementText.substring(startOffset, endOffset + 1);
+      
+      // Extract non-whitespace characters and their styles
+      let rowData = [];
+      for (let charIndex = 0; charIndex < subText.length; charIndex++) {
+        const char = subText[charIndex];
+        if (char.match(/[^\s]/)) {
+          // Calculate the absolute index in the full text element
+          const absCharIndex = startOffset + charIndex;
+          const charAttributes = textObj.getAttributes(absCharIndex);
+          
+          rowData.push({
+            text: char,
+            attributes: charAttributes
+          });
+        }
+      }
+      
+      if (rowData.length > 0) {
+        allRows.push(rowData);
+        maxColumns = Math.max(maxColumns, rowData.length);
+      }
+    }
+  }
+  
+  if (allRows.length === 0) {
+    ui.alert('Could not find any letters to form a word search grid.');
+    return;
+  }
+
+  // Determine dynamic cell sizing proportional to the font size of the first letter
+  let fontSize = 12;
+  if (allRows.length > 0 && allRows[0].length > 0) {
+    // Access FONT_SIZE attribute, default to 12 if not explicitly set
+    fontSize = allRows[0][0].attributes[DocumentApp.Attribute.FONT_SIZE] || 12;
+  }
+  
+  const colWidth = fontSize * 2.0; // Perfect square horizontal space (e.g. 24pt for 12pt font)
+
+  // 2. Prepare for insertion
+  const firstElement = elements[0].getElement();
+  const parent = firstElement.getParent();
+  const index = parent.getChildIndex(firstElement);
+  
+  // 3. Delete the original selected content (in reverse order for safety)
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i].getElement();
+    if (element.getParent()) {
+      element.removeFromParent();
+    }
+  }
+  
+  // 4. Create and insert the new table
+  const table = parent.insertTable(index, []);
+  table.setBorderWidth(0); // Word search puzzle is completely borderless/transparent
+  const numColumns = maxColumns;
+
+  // 5. Fill the table and enforce square geometry, tight centering, and cell padding
+  for (let i = 0; i < allRows.length; i++) {
+    const rowData = allRows[i];
+    const tableRow = table.appendTableRow();
+    
+    // Set the row's minimum height to match the column width for a perfect square grid
+    tableRow.setMinimumHeight(colWidth);
+    
+    for (let j = 0; j < numColumns; j++) {
+      const cell = tableRow.appendTableCell();
+      
+      // Set cell padding to 1pt on all sides to keep the letter geometrically centered
+      cell.setPaddingTop(1);
+      cell.setPaddingBottom(1);
+      cell.setPaddingLeft(1);
+      cell.setPaddingRight(1);
+      
+      const cellParagraph = cell.getChild(0).asParagraph();
+      cellParagraph.clear();
+      
+      if (j < rowData.length) {
+        const item = rowData[j];
+        if (item) {
+          // Append the letter character
+          const cellText = cellParagraph.appendText(item.text);
+          
+          // Apply original rich styles (bold, italic, font family, color)
+          if (item.attributes) {
+            cellText.setAttributes(item.attributes);
+          }
+          
+          // Enforce center alignment and reset line spacing for tightness
+          cellParagraph.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
+          cellParagraph.setSpacingAfter(0);
+          cellParagraph.setSpacingBefore(0);
+          cellParagraph.setLineSpacing(1.0);
+        }
+      }
+    }
+  }
+  
+  // 6. Set all columns to the exact same fixed width to maintain square spacing
+  for (let c = 0; c < numColumns; c++) {
+      table.setColumnWidth(c, colWidth);
+  }
+  
+  ui.alert('Word search successfully converted to a perfectly square ' + numColumns + 'x' + allRows.length + ' grid.');
 }
